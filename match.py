@@ -1,58 +1,94 @@
 """Playable, asset-free 3D five-a-side match built with Ursina entities."""
-from ursina import Entity, Vec3, color, Text, camera, held_keys, mouse, time, destroy, application, DirectionalLight, AmbientLight
+from ursina import Entity, Vec3, color, Text, camera, held_keys, mouse, time, destroy, application, DirectionalLight, AmbientLight, Sky
 import random, math
 
+def rgb(r,g,b):
+    """Build an Ursina RGB color from conventional 0-255 channels."""
+    return color.rgb(r/255,g/255,b/255)
+
+def rgba(r,g,b,a=255):
+    """Convert familiar 0-255 channels before calling Ursina's normalized rgba()."""
+    return color.rgba(r/255,g/255,b/255,a/255)
+
 FIELD_W, FIELD_L = 36, 58
-HOME = color.rgb(39, 132, 76)
-AWAY = color.rgb(210, 58, 55)
+HOME = rgb(39, 132, 76)
+AWAY = rgb(210, 58, 55)
 
 def humanoid(position, kit, number, skin=None, controlled=False):
     root = Entity(position=position)
-    Entity(parent=root, model='sphere', color=kit, scale=(.62, 1.05, .38), y=1.25)
-    Entity(parent=root, model='sphere', color=skin or color.rgb(220, 177, 143), scale=.38, y=2.02)
+    skin=skin or rgb(220,177,143)
+    Entity(parent=root, model='sphere', color=kit, scale=(.58,.88,.36), y=1.30)
+    Entity(parent=root, model='sphere', color=kit, scale=(.19,.15,.39), y=1.76)
+    Entity(parent=root, model='sphere', color=skin, scale=(.24,.28,.24), y=2.02)
+    Entity(parent=root, model='sphere', color=rgb(42,31,27), scale=(.24,.10,.24), y=2.21)
+    Entity(parent=root, model='sphere', color=rgb(31,39,45), scale=(.48,.38,.34), y=.78)
+    trim=rgb(238,241,236)
+    for stripe_x in (-.17,.17):
+        Entity(parent=root,model='cube',color=trim,scale=(.055,.72,.025),position=(stripe_x,1.30,-.355))
     arms=[]
     for x in (-.37,.37):
-        arms.append(Entity(parent=root, model='cube', color=color.white, scale=(.08,.48,.08), position=(x,1.28,0)))
+        Entity(parent=root,model='sphere',color=kit,scale=(.16,.34,.16),position=(x,1.42,0))
+        arms.append(Entity(parent=root, model='sphere', color=skin, scale=(.13,.34,.13), position=(x*1.12,1.08,0)))
     legs=[]
     for x in (-.18,.18):
-        legs.append(Entity(parent=root, model='sphere', color=color.rgb(30,35,40), scale=(.18,.7,.2), position=(x,.54,0)))
-        Entity(parent=root, model='cube', color=color.rgb(20,24,28), scale=(.2,.12,.38), position=(x,.12,.07))
+        legs.append(Entity(parent=root, model='sphere', color=rgb(238,241,236), scale=(.13,.52,.15), position=(x,.40,0)))
+        Entity(parent=root, model='cube', color=rgb(22,27,31), scale=(.22,.12,.40), position=(x,.12,.09))
     if controlled:
-        Entity(parent=root, model='circle', color=color.rgba(220,255,150,150), rotation_x=90, scale=1.0, y=.03)
+        Entity(parent=root, model='circle', color=rgba(220,255,150,150), rotation_x=90, scale=1.0, y=.03)
     root.legs, root.arms = legs, arms
     return root
 
 class Match:
-    def __init__(self, app, career):
+    def __init__(self, app, career, on_finish=None):
         self.app, self.career = app, career
+        self.on_finish=on_finish
         self.entities=[]; self.players=[]; self.ball=None; self.active=True
         self.score=[0,0]; self.elapsed=0; self.goals=0; self.assists=0; self.shots=0
         self.opponent=random.choice(["부산 웨이브", "인천 블루윙", "수원 레드", "대전 시티"])
         self.kick_cooldown=0; self.switch=0; self.dribble=False
+        self.stamina=float(career.data.get('energy',90))
         self._build()
 
     def add(self, e): self.entities.append(e); return e
 
     def _build(self):
-        self.add(Entity(model='plane', scale=(FIELD_W,1,FIELD_L), color=color.rgb(38,119,67), texture='white_cube', texture_scale=(8,12), collider='box'))
-        self.add(Entity(light=DirectionalLight(color=color.rgba(255,244,220,170)), rotation=(48,-32,0)))
-        self.add(Entity(light=AmbientLight(color=color.rgba(110,130,150,255))))
-        # pitch markings
-        def line(x,z,sx,sz): self.add(Entity(model='cube', position=(x,.025,z), scale=(sx,.025,sz), color=color.rgba(235,245,235,210)))
-        line(0,-FIELD_L/2,FIELD_W,.08); line(0,FIELD_L/2,FIELD_W,.08); line(-FIELD_W/2,0,.08,FIELD_L); line(FIELD_W/2,0,.08,FIELD_L); line(0,0,FIELD_W,.06)
-        self.add(Entity(model='circle', position=(0,.03,0), rotation_x=90, scale=9, color=color.rgba(235,245,235,170)))
+        self.add(Sky())
+        self.add(Entity(model='plane', scale=(FIELD_W,1,FIELD_L), color=color.white, texture='assets/grass_pitch.png', collider='box'))
+        self.add(Entity(light=DirectionalLight(color=rgba(178,169,150,255)), rotation=(48,-32,0)))
+        self.add(Entity(light=AmbientLight(color=rgba(52,67,82,255))))
+        # Full-size field markings: touch lines, center ring, and penalty areas.
+        self._line(-FIELD_W/2,-FIELD_L/2,FIELD_W/2,-FIELD_L/2)
+        self._line(-FIELD_W/2,FIELD_L/2,FIELD_W/2,FIELD_L/2)
+        self._line(-FIELD_W/2,-FIELD_L/2,-FIELD_W/2,FIELD_L/2)
+        self._line(FIELD_W/2,-FIELD_L/2,FIELD_W/2,FIELD_L/2)
+        self._line(-FIELD_W/2,0,FIELD_W/2,0)
+        self._circle_line(8.5)
+        self.add(Entity(model='sphere', position=(0,.05,0), scale=.16, color=color.white))
+        for sign in (-1,1):
+            end=sign*FIELD_L/2
+            for half,depth in ((11.5,8.0),(6.2,3.6)):
+                inner=end-sign*depth
+                self._line(-half,end,-half,inner); self._line(half,end,half,inner)
+                self._line(-half,inner,half,inner)
+            spot_z=end-sign*8.0
+            self.add(Entity(model='sphere',position=(0,.05,spot_z),scale=.16,color=color.white))
+            self._circle_arc(9.15,0,spot_z,sign)
+        for x in (-FIELD_W/2+.8,FIELD_W/2-.8):
+            for z in (-FIELD_L/2+.8,FIELD_L/2-.8):
+                self.add(Entity(model='cube',position=(x,.5,z),scale=(.06,1,.06),color=color.white))
+                self.add(Entity(model='cube',position=(x,.87,z),scale=(.38,.18,.05),color=rgb(232,190,70)))
         for z in (-FIELD_L/2,FIELD_L/2):
             # Open goal frame and visible net behind it.
             back_z=z + (.65 if z < 0 else -.65)
-            self.add(Entity(model='cube',position=(0,1.25,back_z),scale=(8,.035,.035),color=color.rgb(225,235,231)))
+            self.add(Entity(model='cube',position=(0,1.25,back_z),scale=(8,.035,.035),color=rgb(225,235,231)))
             for x in (-4,4):
-                self.add(Entity(model='cube',position=(x,1.25,z),scale=(.12,2.5,.12),color=color.rgb(240,245,240)))
-            self.add(Entity(model='cube',position=(0,2.5,z),scale=(8,.12,.12),color=color.rgb(240,245,240)))
-        for side in (-1,1):
-            self.add(Entity(model='cube',position=(side*23,5,0),scale=(10,9,68),color=color.rgb(40,46,54)))
-            for i in range(30):
-                z=-28+i*1.9
-                self.add(Entity(model='sphere',position=(side*random.uniform(18,27),random.uniform(3,8),z),scale=.23,color=random.choice([color.orange,color.azure,color.white,color.yellow])))
+                self.add(Entity(model='cube',position=(x,1.25,z),scale=(.12,2.5,.12),color=rgb(240,245,240)))
+            self.add(Entity(model='cube',position=(0,2.5,z),scale=(8,.12,.12),color=rgb(240,245,240)))
+            for x in range(-4,5):
+                self.add(Entity(model='cube',position=(x,1.25,back_z),scale=(.025,2.45,.025),color=rgba(220,235,232,175)))
+            for y in (.45,1.0,1.55,2.1):
+                self.add(Entity(model='cube',position=(0,y,back_z),scale=(8,.025,.025),color=rgba(220,235,232,175)))
+        self._build_stands()
         self.players=[]
         for team in range(2):
             for i in range(5):
@@ -60,17 +96,69 @@ class Match:
                     x=(i-2)*5.4; z=-17 if i==0 else -6+(i%2)*8
                 else:
                     x=(i-2)*5.4; z=17 if i==0 else 6-(i%2)*8
-                home_kit=color.rgb(*self.career.data.get('kit_color',[45,145,230]))
+                home_kit=rgb(*self.career.data.get('kit_color',[45,145,230]))
                 obj=humanoid((x,0,z),home_kit if team==0 else AWAY,i+1,
-                             color.rgb(*self.career.data.get('skin_color',[220,177,143])),team==0 and i==1)
+                             rgb(*self.career.data.get('skin_color',[220,177,143])),team==0 and i==1)
                 self.players.append({"entity":obj,"team":team,"home":Vec3(x,0,z),"speed":random.uniform(3.1,4.0),"number":i})
         self.controlled=next(p for p in self.players if p["team"]==0 and p["number"]==1)
         self.ball=self.add(Entity(model='sphere',scale=.44,color=color.white,position=(0,.45,0),collider='sphere'))
+        for angle in (0,120,240):
+            a=math.radians(angle)
+            patch=Entity(parent=self.ball,model='sphere',scale=(.12,.035,.12),position=(math.sin(a)*.30,.04,math.cos(a)*.30),color=rgb(27,31,34))
+            self.add(patch)
         self.ball_velocity=Vec3(0,0,0); self.ball_owner=None; self.goal_pause=0
-        self.hud=Text(parent=camera.ui,text='',position=(-.86,.46),scale=1.15,background=True)
-        self.help=Text(parent=camera.ui,text='WASD 이동  Shift 질주  Space 슈팅  E 패스  Q 스루패스  C 드리블  F 태클  Tab 선수 전환  Esc 종료',position=(-.86,-.46),scale=.75,background=True)
+        self.score_panel=Entity(parent=camera.ui,model='quad',position=(0,.43,.12),scale=(.78,.13),color=rgba(11,18,24,238))
+        self.scoreboard=Text(parent=camera.ui,text='',origin=(0,0),position=(0,.43),scale=.95,color=color.white)
+        self.hud=Text(parent=camera.ui,text='',origin=(-.5,0),position=(-.84,.32),scale=.72,color=color.white,background=True)
+        self.help_panel=Entity(parent=camera.ui,model='quad',position=(0,-.44,.12),scale=(1.74,.075),color=rgba(11,18,24,220))
+        self.help=Text(parent=camera.ui,text='WASD 이동    SHIFT 질주    SPACE 슈팅    E 패스    Q 스루패스    C 드리블    F 태클    TAB 선수 전환    ESC 종료',origin=(0,0),position=(0,-.44),scale=.58,color=rgb(225,232,236))
+        self.banner=Text(parent=camera.ui,text='',origin=(0,0),position=(0,.1),scale=3,color=rgb(224,255,148))
         self.result_label=None
         camera.fov=78
+
+    def _line(self,x1,z1,x2,z2,width=.075,y=.035):
+        dx,dz=x2-x1,z2-z1
+        angle=math.degrees(math.atan2(dx,dz))
+        return self.add(Entity(model='cube',position=((x1+x2)/2,y,(z1+z2)/2),scale=(width,.025,math.hypot(dx,dz)),rotation_y=angle,color=rgb(231,241,232)))
+
+    def _circle_line(self,radius):
+        points=64
+        for i in range(points):
+            a0=2*math.pi*i/points; a1=2*math.pi*(i+1)/points
+            self._line(radius*math.cos(a0),radius*math.sin(a0),radius*math.cos(a1),radius*math.sin(a1),width=.065)
+
+    def _circle_arc(self,radius,cx,cz,goal_side):
+        points=48
+        for i in range(points):
+            a0=2*math.pi*i/points; a1=2*math.pi*(i+1)/points
+            x0,z0=cx+radius*math.cos(a0),cz+radius*math.sin(a0)
+            x1,z1=cx+radius*math.cos(a1),cz+radius*math.sin(a1)
+            # Only retain the outward facing D in front of the penalty-area line.
+            keep=(z0<cz and z1<cz) if goal_side>0 else (z0>cz and z1>cz)
+            if keep: self._line(x0,z0,x1,z1,width=.06)
+
+    def _build_stands(self):
+        seat_colors=[rgb(83,94,110),rgb(116,58,64),rgb(61,93,118),rgb(196,190,169),rgb(72,119,89)]
+        for side in (-1,1):
+            for row in range(5):
+                x=side*(20.4+row*1.45); y=2.2+row
+                self.add(Entity(model='cube',position=(x,y,0),scale=(1.55,.9,63),color=rgb(47+row*3,53+row*3,63+row*3)))
+                for seat in range(27):
+                    z=-29+seat*2.2+random.uniform(-.3,.3)
+                    self.add(Entity(model='cube',position=(x-side*.55,y+.6,z),scale=(.34,.62,.30),color=random.choice(seat_colors)))
+        for side in (-1,1):
+            for row in range(4):
+                z=side*(31.8+row*1.45); y=1.8+row*.95
+                self.add(Entity(model='cube',position=(0,y,z),scale=(40,.8,1.55),color=rgb(48+row*3,54+row*3,64+row*3)))
+                for seat in range(17):
+                    x=-18+seat*2.25+random.uniform(-.25,.25)
+                    self.add(Entity(model='cube',position=(x,y+.55,z-side*.45),scale=(.34,.6,.3),color=random.choice(seat_colors)))
+        for x in (-25,25):
+            for z in (-30,30):
+                self.add(Entity(model='cube',position=(x,8,z),scale=(.28,16,.28),color=rgb(61,69,77)))
+                self.add(Entity(model='cube',position=(x,16,z),scale=(4,.35,.8),color=rgb(255,236,177)))
+        for side in (-1,1):
+            self.add(Entity(model='cube',position=(side*24,10,0),scale=(.7,.35,66),color=rgb(58,64,73)))
 
     def _closest(self, team, point):
         candidates=[p for p in self.players if p['team']==team]
@@ -99,6 +187,8 @@ class Match:
     def _goal(self, team):
         self.score[team]+=1; self.goal_pause=2.2
         if team==0: self.goals+=1
+        self.banner.text='GOAL!'
+        self.banner.color=rgb(224,255,148) if team==0 else rgb(255,145,133)
         self.ball.position=(0,.45,0); self.ball_velocity=Vec3(0,0,0); self.ball_owner=None
 
     def update(self):
@@ -106,11 +196,16 @@ class Match:
         dt=min(time.dt,.05); self.elapsed+=dt; self.kick_cooldown=max(0,self.kick_cooldown-dt)
         if self.goal_pause>0:
             self.goal_pause-=dt
+            if self.goal_pause<.35: self.banner.text=''
         else: self._simulate(dt)
         # follow camera with mild mouse steering
         p=self.controlled['entity']; yaw=p.rotation_y
         if mouse.locked: p.rotation_y += mouse.velocity.x*95
-        speed=self.controlled['speed']*(1.42 if held_keys['shift'] else 1)
+        sprinting=bool(held_keys['shift'])
+        if sprinting and self.stamina>0: self.stamina=max(0,self.stamina-dt*1.15)
+        else: self.stamina=min(float(self.career.data.get('energy',90)),self.stamina+dt*.22)
+        energy_scale=.76+.24*(self.stamina/100)
+        speed=self.controlled['speed']*energy_scale*(1.38 if sprinting and self.stamina>0 else 1)
         move=Vec3(held_keys['d']-held_keys['a'],0,held_keys['w']-held_keys['s'])
         if move.length()>0:
             move=move.normalized()
@@ -129,7 +224,8 @@ class Match:
         if held_keys['f']: self._tackle()
         self._camera()
         minute=min(90,int(self.elapsed))
-        self.hud.text=f"{self.career.data['team']}  {self.score[0]} : {self.score[1]}  {self.opponent}\n{minute:02d}:{int((self.elapsed%1)*60):02d}   OVR {self.career.overall}   평점 {self._rating():.1f}"
+        self.scoreboard.text=f"{self.career.data['team']}     {self.score[0]}  —  {self.score[1]}     {self.opponent}     {minute:02d}:{int((self.elapsed%1)*60):02d}"
+        self.hud.text=f"{self.career.data['name']}  ·  {self.controlled['number']+1}번\n체력  {int(self.stamina)}     평점  {self._rating():.1f}"
         if self.elapsed>=90: self.finish()
 
     def _camera(self):
@@ -175,6 +271,8 @@ class Match:
                 self.ball.position=e.position+Vec3(0,.45,.8)
         else:
             self.ball_velocity.y-=9.8*dt; self.ball.position+=self.ball_velocity*dt
+            self.ball.rotation_x+=self.ball_velocity.z*dt*22
+            self.ball.rotation_z-=self.ball_velocity.x*dt*22
             if self.ball.y<.42: self.ball.y=.42; self.ball_velocity.y=abs(self.ball_velocity.y)*.48
             self.ball_velocity*=max(0,1-dt*.7)
             self.ball.x=max(-FIELD_W/2,min(FIELD_W/2,self.ball.x))
@@ -199,7 +297,8 @@ class Match:
         rating=round(self._rating(),1)
         result={"rating":rating,"goals":self.goals,"assists":self.assists,"opponent":self.opponent,"score":f"{self.score[0]}-{self.score[1]}"}
         self.career.record_match(result)
-        self.app.show_result(result)
+        if self.on_finish:
+            self.on_finish(result)
 
     def destroy(self):
         for e in self.entities:
@@ -209,5 +308,7 @@ class Match:
         for p in self.players:
             try: destroy(p['entity'])
             except Exception: pass
-        try: destroy(self.ball); destroy(self.hud); destroy(self.help)
+        try:
+            destroy(self.ball); destroy(self.hud); destroy(self.help); destroy(self.banner)
+            destroy(self.scoreboard); destroy(self.score_panel); destroy(self.help_panel)
         except Exception: pass
